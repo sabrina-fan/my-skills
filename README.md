@@ -88,11 +88,17 @@ AI 编码 agent 的"懒惰资深开发"规则。强制走一把梯子选最简�
 
 Vibe Coding 时的"术语翻译器"。用户用口语描述效果（"鼠标放上去有个小提示""点完变一下颜色"），它照常完成代码，同时在结果里点出对应的专业术语（tooltip、active 态等）并给通俗解释。边干活边补术语，不打断开发流程。
 
-## finesse-ui
+## finesse-ui（高品质界面打磨）
 
 仓库：https://github.com/mouse-lin/finesse-skill（MIT）
 
-做"不廉价"的高品质 Web 界面。按用途分流：**brand 类**（落地页/品牌站/hero 页，靠 WebGL/Three.js/GSAP 做视觉奇观）vs **product 类**（后台/工作台/数据表/发布向导，重清晰、密度、可用性）。自带配色库（带色温的中性色阶 + 16 强调色）、反 AI-slop 黑名单、审计清单。支持动词命令（audit/bolder/soul/animate 等）做定向迭代。
+做"不廉价"的高品质界面。核心方法是按**格调（register）分流**，不同页走完全不同的设计语言，不许一套皮打天下：**brand**——落地页/品牌站/作品集，设计即产品，做奇观和个性；**product**——dashboard/后台/数据表/设置页，设计服务产品，重清晰与密度，且再按页面职责分叉："读的页"（仪表盘/分析）走 product-ui，"操作的页"（发布向导/商家后台/配置/审核队列）叠 workflow-ui——编号分区卡、radio-card 选项、实时预览、提交前检查、草稿/提交分离，防的是"第三步弃填、提交错数据"；**commerce**——商品详情/列表/购物车/结算，PDP 偏 brand、PLP 偏 product，自带反 dark-pattern 禁令（假紧迫感、诱导默认勾选这类电商套路直接拒）。
+
+流程：动手前先输出一行 **Design Read**（行业 · 气质 · register · SPECTACLE 数值 · hero 引擎）停下来等确认 → 调三个旋钮 **SOUL / SPECTACLE / DENSITY** → 铺基底。所有页共享**通用工艺底线**：中性色向品牌色相偏移（禁纯 `#fff`/`#000`）、半透明发丝边框、有色阴影、WCAG 对比度下限、**色彩锁定**（一个强调色管全页）。brand 再叠颗粒噪点、vignette、`clamp()` 负字距大标题、分层 z-index；product 必须先选色再写 CSS——色板库有 5 套带色温中性阶、16 个带明暗对的强调色、12 套即贴色板和 Linear/Stripe/Supabase 等已知 SaaS 配方，不先选色 dashboard 一定长成默认蓝。brand 接着选 soul 人设（10 种：cinematic tech、phosphor terminal、editorial、warm heritage、brutal typographic、quiet luxury……）+ 搭**一个** hero engine：Three.js/GLSL、Canvas 2D、WebGL FBO 流体、GSAP ScrollTrigger、纯 CSS 五档；SPECTACLE ≥ 7 必须真上引擎并扛住 60fps，做不到就把数值降到 4 交精致静态页，禁止半吊子引擎。交付前跑 **cheapness 黑名单**（渐变字、每节 eyebrow 小标签、01·02·03 编号、六连图标卡、无来源的 92%/4.1×、AI 紫光、无脑默认 Inter……）+ preflight 清单（reduced-motion、AA 对比度、CLS < 0.1）。
+
+**定向迭代走动词命令**，不为一句话反馈重跑全流程：`craft` 全流程 / `init` 写 PRODUCT.md 设计简报 / `document` 从存量代码提取 design-model.yaml / `audit` 只读体检 / `bolder` `quieter` `soul` `animate` `depth` `densify` `redesign`。反馈映射内置："太素"→bolder、"太闹"→quieter、"太像 AI 做的"→soul、"太空/太挤"→densify、"加点 3D"→depth。20 个 references 按阶段加载，13 个成品示例页，动手前先开最像的那个抄模式而非抄整页。
+
+**小程序 / H5 怎么用**——方法层全部直接可用：register 分流、三旋钮、工艺底线、色板库、黑名单、动词命令、audit 都是决策与检查逻辑，与平台无关，要换的只是引擎层。实际分工也顺：小程序页面天然偏 product / commerce register（工作台、发布流程、商城），brand 奇观大多发生在 H5 营销落地页。**H5** 基本全量可用，Three.js/GSAP/scroll-driven 随便跑，注意微信内置浏览器（尤其低端 Android）性能，守住 60fps + reduced-motion 即可。**微信小程序**（uni-app 编译目标）先换地基：单位 rpx，刘海屏/底部指示条用 `env(safe-area-inset-*)`，色彩 token 收敛进 wot-design-uni 的 CSS 变量（见第二节）。引擎逐个降级：GSAP ScrollTrigger → scroll-view + IntersectionObserver + CSS keyframes；SVG feTurbulence 颗粒 → 预烘焙噪点 PNG 平铺；Three.js → webgl canvas + 微信官方 threejs-miniprogram 适配器，但主包 2MB 限制摆着，通常放分包或直接砍掉（等价于把 SPECTACLE 降到 4 交静态页）。平台差异：小程序拿不到 prefers-reduced-motion 信号（给设置开关或默认静态）；自定义字体只能 `wx.loadFontFace` 走网络字体，包内本地字体不行；`mix-blend-mode`/`backdrop-filter` 各端各渲染器支持不一，用前真机验证。commerce 的反 dark-pattern 禁令直接当小程序商城页的验收清单用。
 
 **impeccable**（https://github.com/pbakaus/impeccable）——同是高品质前端设计 skill，由 Anthropic 官方 frontend-design skill 演化而来（作者 Paul Bakaus，Apache 2.0）：1 个 skill、23 个命令、59 条确定性检测规则、浏览器实时迭代，比 finesse-ui 更激进，要求按获奖设计总监标准"all out"交付。
 
