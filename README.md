@@ -110,11 +110,90 @@ Vibe Coding 时的"术语翻译器"。用户用口语描述效果（"鼠标放�
 
 用来创建、评审、整改和发布 Agent Skill 的 skill。关心的不只是说明有没有写完，而是这个 Skill 是否值得安装、能否稳定执行、是否适合能力较弱的模型、效果不好时能不能找到真正的设计原因。三种模式：**创建**（从零设计可复用 Skill，产出可执行可验证的文件）、**Review**（只读报告，按 P0/P1/P2 排列问题）、**整改**（确认需要修复后按需写入）。自带触发测试、效果聚合、本地评审页、可重复发布包，以及对 Token 开销和弱模型可读性的检查。
 
+## pstack（agentic 工程工作流集，源自 Cursor 生态）
+
+上游：https://github.com/cursor/plugins 的 cursor-team-kit（作者 Lauren Tan/@poteto，Cursor 插件形态）
+
+49 个 skill：25 个工作流（含总入口 `pstack-mode`，其内部还带 23 个场景 playbook）+ 24 条 `pstack-principle-*` 单条原则。
+
+### 怎么用
+
+起步一句话：`/pstack-mode <要做什么 + 怎么算完成>`。pstack-mode 内置一张场景路由表，把当前任务映射到对应 playbook 或 leaf skill，步骤逐条落进 todo，不许静默跳过——不用自己背哪个 skill 管什么，说清场景就行：
+
+- **写功能/跨模块改动** → `feature` playbook：调查 → 澄清 → 实现 → 验证 → 交付
+- **修 bug** → `bug-fix` playbook：先复现再动手，根因优先于症状
+- **搞不懂代码** → `investigation` playbook；问"X 怎么工作/该放哪层"用 `pstack-how`，问"为什么这么设计/回归分析"用 `pstack-why`
+- **方案没把握** → `prototype` playbook 先做个草样让结果说话，或 `pstack-arena`（N 个候选同题竞争、择优嫁接）；争议大的设计过 `pstack-interrogate`（多视角对抗评审）
+- **并行铺开** → `pstack-swarm`（N 个 worker 跑完汇总成一份报告）
+- **PR 看护** → `babysit` playbook：盯 CI、回 bugbot 评论，按 fix / dismiss / ask 三档处理
+- **准备合并** → `shipping` playbook：CI 绿不等于安全，独立 verdict 过一遍才许落
+- **长任务/无人值守** → `autonomous-run` + `pstack-show-me-your-work`（每个决策落一行 TSV 日志，事后可审计）
+- **验收** → `prove-it-works` 原则（对真实产物验证，"编译过了"不算数）；项目没有验证手段时 `pstack-create-verification-skill` 现造一个
+- **任务后复盘** → `pstack-reflect`（3 个并行评审子代理过 transcript，可复用经验回写进既有 skill）
+
+高频 leaf skill：`pstack-unslop`（写任何文字前过一遍去 AI 腔，always-apply）、`pstack-tdd`、`pstack-no-comments`（评审前清多余注释）、`pstack-correct`（把反复犯的错变成不可能再犯——先架构、再类型、最后 lint）、`pstack-benchmark-checklist`（报性能数字前先自查它到底测了什么）、`pstack-recall`（上下文丢了从历史和共享记录重建）。
+
+原则是被引用的单条规则文件，用到才读：laziness-protocol（能删不加）、fix-root-causes、prove-it-works、model-the-domain（领域逻辑收进结构，不散成 if）、subtract-before-you-add、guard-the-context-window（bulk 路由给子代理）等 24 条。
+
+### 适配到自己的 agent（通用路径）
+
+上游是 Cursor 插件格式（`pstack/skills/<名>/SKILL.md` + Cursor 专属 frontmatter），迁到任何支持 skill 的 agent 走四步：
+
+1. **拷目录**：skill 目录放进自己 agent 的 skills 目录（Claude Code `~/.claude/skills/`、Codex `~/.codex/skills/`、Devin `~/.config/devin/skills/` 等）。
+2. **规范化 frontmatter**：保住 `name`/`description`；`model:`、`triggers:`、`subagent_type` 等字段按宿主语法改写，宿主不认识的删掉（多数会忽略，但保险起见还是规范化）。
+3. **模型路由**：pstack 假设"执行"和"评审"可以走不同模型。宿主支持按任务/子代理选模型就映射成自己的两档；不支持就全程一个模型，工作流照样成立——模型选择本来就是本地偏好不是硬性要求。
+4. **子代理**：swarm / arena / interrogate / reflect 都要派子代理。两条路：用宿主自己的派发机制（Claude Code 的 Task、Devin 的 profile、Codex 的子代理），或者**统一用 herdr**（终端 agent 工作区管理器，`herdr pane split` 开窗格 + `herdr agent start` 起子代理进程）——只要能跑 shell 命令的 agent 都能用它派，不依赖宿主原生机制。注意 herdr 里子代理完成不会主动通知主线程，得用哨兵文件或轮询 `herdr agent list` 判完成（`agent wait` 实测会漏事件挂死）。
+
+想长期跟上游更新的，可加一层工程化：留一份上游只读 checkout → 写个脚本做机械转换（目录改名、frontmatter 规范化、语法替换）→ 自己的语义定制单独存成 patch。`git pull` 上游后重跑转换 + dry-run 重放 patch，上游更新和本地定制两不丢。Cursor 专属的部分（`/loop`、control-cli / control-ui、setup-pstack）不通用，直接跳过。
+
+## Jev / TypeSafe 生态
+
+地址：`jev-cli`（`uv tool install jev-cli`，author tumf，MIT）；jev-review 用的是自己的修改 fork：https://github.com/sabrina-fan/jev-review（基于 NiazMorshed2007/jev-review，加了 451 兜底严格校验和 noul 不变量裁决工作流）
+
+一组"可编程常识"工具，把自然语言和应用状态变成代码能组合的 typed judgment / 概率。模型端点自选：默认 TypeSafe 官方 API，也支持 Vercel AI Gateway / OpenRouter / 自建代理（`JEV_PROVIDER` + `JEV_ENDPOINT` + `JEV_API_KEY` + `JEV_MODEL`）。
+
+三个 skill 配套（日常主力是 jev-review，另外两个按角色分清）：
+
+- **jev-cli**：`jev` 命令本体，四种题型（`noul` 是非概率 0–1、`choice` 显式 criteria 选 key、`score` 有序刻度、`run` 批量发题）。注意上游 jev-review 本身不用它（纯 HTTP 调 API）——CLI 依赖来自我的 fork 增量（451 兜底回放 `jev run -`、`noul-check.py` 调 `jev run`）和项目级用法（重构预检调 `jev choice`）。`jev-mcp` 是它的 stdio MCP 版。
+- **jev-review**：编码任务的标量反馈循环——实现后先 `jev_review` 建立 baseline（按 correctness / cognitive complexity / coupling / modularity / tests / reliability / security 等维度逐项打分），然后**自己**诊断最弱维度的根因（Jev 只给分数和置信度，不给根因分析），做最小改进、跑验证，再带 `previousEvaluation` 复评，直到重要指标改善或没有合理改动可做。需求不变量和正确性判定走配套的 `noul-check.py`（noul 裁决工作流），不用开放刻度分。
+- **typesafe-ai**：给"想在自家应用里嵌入 Jev 能力做产品"的开发者用的构建指引——只拿 Jev 当评审/评估工具的话用不到，可不装。
+
+配套用法：heirloom 仓 `prod-qa-loop` 拿 jev 做生产巡检的每步廉价决策（账本保证覆盖续测）；重构流水线的 jev 预检把剥掉可配对行后的残差交给 `jev choice` 判别机械变换还是行为变化，提示审查重点；Beacon 记忆管线的 trace 评估也走 Jev（见下条）。
+
+## Beacon + Hindsight（agent 记忆管线）
+
+两个开源工具拼起来的记忆系统：agent 踩过的坑自动攒成记忆和 skill，下次遇到"这问题是不是修过"先查再动手。
+
+- **Beacon**（MIT）：https://github.com/Asymptote-Labs/agent-beacon ｜ https://docs.beacon.sh。采集各家 agent 的会话记录，筛出值得留的经验。
+- **Hindsight**（开源记忆库，本机 Docker 跑）：把批准过的经验消化成长期事实库。它内部要配一个 LLM 做提炼，模型自选（我用 GLM，换谁都行）。
+- **Jev**：只负责筛选环节的打分，不参与日常检索；评估端点可配（官方 TypeSafe 或 OpenCode Zen 免费模型）。
+
+### 日常怎么用
+
+大部分事不用管——采集器常驻后台自动记会话，你要做的是两件：**定期收割**和**干活前查一下**。
+
+1. **定期收割**（一周一次或发版后）：
+
+   ```bash
+   beacon memory evaluations run      # Jev 给新会话打分
+   beacon memory candidates list      # 看筛出来的候选经验
+   beacon memory candidates approve <id>   # 觉得有用的批准入库
+   beacon memory skills install <id>  # 装成项目的 beacon-* skill
+   ```
+
+   approve 之前都是候选、不生效，打分低的让它沉底——记忆宁缺毋滥。
+
+2. **干活前查一下**：拿不准"这问题之前修没修过"时，让 agent 调 `get_memory_context`（把任务描述丢给它）或 `search_memory` 搜关键词。已装好的 `beacon-*` skill 就是普通 skill，直接用。查不到就按现状排查，记忆是加速层不是前置条件。
+
+### 要自己补的部分
+
+官方不支持的 agent（Codex / zcode / Kimi 等）靠导入器把历史会话灌进来；评估按项目分区跑完合回主库；`beacon mcp serve` 接进各家 agent 的配置；全局规则加一句"先 `search_memory` 再动手"提醒 agent 真去查。这套整合层和两份手册已开源：https://github.com/sabrina-fan/beacon-hindsight-pipeline（见「我沉淀的」一节）。
+
 ---
 
 # 四、我沉淀的 skill
 
-以下都是实际项目开发过程中踩坑、提炼、泛化出来的，不是社区来源。均已开源（GitHub：sabrina-fan），克隆后把对应目录复制到 skill 目录即可使用。
+以下都是实际项目开发过程中踩坑、提炼、泛化出来的，不是社区来源。均已开源（GitHub：sabrina-fan）。前五个是 skill，克隆后把对应目录复制到 skill 目录即可使用；后两个是管线整合层和 MCP+skill 包，按各自 README 安装。
 
 ## wechat-miniprogram-ui-restore
 
@@ -145,6 +224,18 @@ Vibe Coding 时的"术语翻译器"。用户用口语描述效果（"鼠标放�
 仓库：https://github.com/sabrina-fan/deploy-remote-project
 
 把当前项目部署/测试到远程云主机。用 Git 推代码、SSH、Docker Compose、健康检查、SSH 隧道、浏览器/API 测试。每项目按仓库隔离——独立部署目录、Compose 项目名、端口、容器、网络、卷，互不干扰。用 SSH alias 管理主机，不硬编码 IP。
+
+## beacon-hindsight-pipeline（agent 记忆管线整合层）
+
+仓库：https://github.com/sabrina-fan/beacon-hindsight-pipeline
+
+把开源组件 Beacon + Hindsight + Jev 串成"会话 → 记忆 → skill"管线的自写整合层：5 个官方不支持的 harness 会话导入器（codex / zcode / devin / kimi / opencode，确定性 uuid5 事件 id、增量水位线、UTF-8 字节限长）、按项目分区跑 Jev 评估的驱动脚本、把 Hindsight LLM 调用转给免费模型的 OpenAI 兼容 shim，外加安装踩坑 README 和全链路 PIPELINE 手册。管线机制见「社区 skill · Beacon + Hindsight」条。
+
+## jev-review（MCP + skill，修改 fork）
+
+仓库：https://github.com/sabrina-fan/jev-review
+
+基于 NiazMorshed2007/jev-review（MIT）的修改版，两层配套：MCP server 暴露 `jev_review` 打分工具，bundled skill 提供"baseline → 诊断 → 改进 → 复评"循环纪律。我的增量：Jev client 451 错误时 CLI 兜底的严格校验（带契约测试）、skill 新增 noul 不变量裁决工作流（INV/FALS 成对提问防虚高，raw 与去注释双状态交叉验证，配 `noul-check.py` / `strip_comments.py`）。用法见「社区 skill · Jev / TypeSafe 生态」条。
 
 ---
 
@@ -193,3 +284,78 @@ AI 驱动的语音输入法。按住快捷键说话，自动转写成文字并�
 地址：https://github.com/herdrdev/herdr ｜ 文档：https://herdr.dev ｜ 平台：跨平台（单二进制支持 Mac / Linux / Win）
 
 终端里的 AI coding agent 工作区管理器。用 `herdr --session <name>` 创建命名会话，多个 agent 并行跑在不同的 session 里互不干扰；`herdr session attach` 随时切回某个会话；`herdr --remote <ssh-target>` 在远程服务器上启动 agent 会话。配合 Claude Code / Codex / pi-agent 等多 agent 场景，解决开一堆终端 tab 管不过来的问题。
+
+---
+
+# 六、语音与实时通信模型 / 服务
+
+实时 AI 数字人对话产品的语音三件套（ASR / TTS / 声音克隆）、对话 LLM 和声网 RTC 传输层，都是真实项目里跑通的调用方式和坑。
+
+## 豆包 Seed-ASR（流式 ASR）
+
+边说边出文本的流式语音转写，火山引擎大模型 ASR，按时长计费。
+
+- 端点：`wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async`（必须 `/plan/` 路径）
+- 认证（握手 header）：`X-Api-Key`（ARK key）+ `X-Api-Resource-Id: volc.seedasr.sauc.duration` + `X-Api-Request-Id`（随机 UUID）+ `X-Api-Sequence: "-1"`
+- 协议：自定义二进制帧（gzip 压缩 JSON），事件分 partial（首识别）/ replace（更新）/ final（终态）
+
+坑：
+
+- **只收 MP3**，裸 PCM16 直接被关。服务端用 `@breezystack/lamejs`（原版 lamejs 在 Node 崩）转码；`encodeBuffer` 实际返回 Int8Array，收尾必须 flush 否则丢尾
+- 收完最后一帧上游发结果包并 close(1000) 是正常收尾，不是故障
+- 无文本轮次（纯噪音）必须主动释放连接，否则僵尸连接挂死后语音全哑
+- ZCode 内置浏览器麦克风流全零，测语音用 ego-lite / 真 Chrome
+
+备选：DashScope `qwen3-asr-flash`、本地 SenseVoice-small 兜底。
+
+## 百炼 CosyVoice（实时 TTS）
+
+用克隆音色把 LLM 回复合成语音，WebSocket 双工流式：逐句喂文本、音频边合成边回二进制帧。
+
+- 端点：`wss://dashscope.aliyuncs.com/api-ws/v1/inference/`
+- 认证：header `Authorization: Bearer <DASHSCOPE_API_KEY>`
+- 协议三步：`run-task`（声明 `model=cosyvoice-v2`、`voice=<克隆音色ID>`、`format=mp3`、`sample_rate=24000`）→ 收到 `task-started` 后每句发 `continue-task`（`payload.input.text`）→ 最后 `finish-task` 收尾。音频二进制帧在 `task-finished` 后拼接
+
+选它做实时 TTS 的原因：Qwen3-TTS pip 包是假流式（批量模式），CosyVoice 云端 API 和开源代码都是真流式。
+
+坑：账户欠费报 `Arrearage`，前端表现是"无声"，别误判成渲染 bug。
+
+## 声音克隆（百炼 voice-enrollment）
+
+10–20 秒干净人声注册成音色 ID，供 TTS 调用。四步：
+
+1. `GET /api/v1/uploads?action=getPolicy&model=voice-enrollment`（Bearer 认证）申请 OSS 临时凭证
+2. multipart 表单上传音频到 OSS（`file` 字段必须最后），得到 `oss://` 引用地址
+3. `POST /api/v1/services/audio/tts/customization` 注册音色，header 加 `X-DashScope-OssResourceResolve: enable`（oss:// 临时 URL 必须显式开启 resolve），body 给 `action=create_voice` / `target_model=cosyvoice-v2`，返回 voice_id
+4. voice_id 存起来供 TTS 用
+
+坑：音色绑定注册账户，换 API key 后旧音色报 engine 418，要用保留的原始录音重新注册——样本文件务必留好。
+
+## 对话 LLM（qwen-plus）
+
+OpenAI 兼容端点（`<base_url>/chat/completions`，`stream=true`），`Authorization: Bearer`（与 TTS 同一把 DashScope key），模型 `qwen-plus`、temperature 0.6。流式输出按标点拆句、每句立即送 TTS，不等整段说完。
+
+坑：从豆包换过来的——豆包思考模型偶发空回复，且 Node undici abort 打不死卡死的 fetch。看门狗三道：连接竞速 6s + read 空闲 12s + 总预算 20s，用 `Promise.race` 而非依赖 abort。
+
+## 声网 Agora RTC
+
+数字人与用户间的音视频传输。Web SDK（`agora-rtc-sdk-ng`，H5 页面跑，**不是小程序原生 SDK**）+ 服务端纯 Node 自实现 AccessToken2 协议（版本前缀 007，hmac-sha256 三层签名 + zlib + base64，~90 行，无需装声网后端 SDK）。App Certificate 永不离开服务端。
+
+流程：前端调后端 exchange 拿 `{appId, channelName, uid, token, expiresAt}` 进频道；快过期调 renew-token 续期；录制走独立 24h token。UID = `sha256(sessionId\0userId)` 前四字节取模，频道名 = 前缀 + sha256(sessionId) 前 32 位。
+
+对接经验：
+
+- 数字人不是普通用户：以 custom-track publisher 身份进频道，`createCustomVideoTrack` 推渲染帧，订阅用户音频送 ASR，字幕走信令通道
+- iOS 音频默认可能走听筒，要用 WebAudio 接管路由强制扬声器
+- 免费额度够联调，生产按分钟计费
+
+---
+
+**环境变量一览**（key 值不放公开文档，在自己项目的 `.env` 里）：
+
+| 用途 | 变量 | 说明 |
+|------|------|------|
+| LLM | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容端点，模型 `qwen-plus` |
+| ASR | `DOUBAO_ASR_ENDPOINT` / `DOUBAO_ASR_API_KEY` / `DOUBAO_ASR_RESOURCE_ID` | 火山方舟 ARK key，resource `volc.seedasr.sauc.duration` |
+| TTS + 克隆 | `DASHSCOPE_API_KEY` / `COSYVOICE_WS_URL` / `COSYVOICE_MODEL` / `COSYVOICE_VOICE_ID` | 阿里百炼 key，模型 `cosyvoice-v2`，voice_id 是克隆出来的 |
+| 声网 | `SHENGWANG_APP_ID` / `SHENGWANG_APP_CERTIFICATE` | 声网控制台拿，32 位十六进制 |
