@@ -160,6 +160,8 @@ Vibe Coding 时的"术语翻译器"。用户用口语描述效果（"鼠标放�
 
 配套用法：heirloom 仓 `prod-qa-loop` 拿 jev 做生产巡检的每步廉价决策（账本保证覆盖续测）；重构流水线的 jev 预检把剥掉可配对行后的残差交给 `jev choice` 判别机械变换还是行为变化，提示审查重点；Beacon 记忆管线的 trace 评估也走 Jev（见下条）。
 
+**压缩恢复 hook（自写模式，任何有 post-compaction 钩子的宿主都能用）**：解决"摘要式压缩丢失细节"的通用方案——宿主内建压缩跑完后，hook 脚本重载会话的完整历史，让 Jev 逐个判定 tool call/result 是否还有价值，和压缩后上下文（摘要+保留尾部）去重，把丢掉的有效细节**逐字**补回（通过宿主的上下文注入机制，封顶 10 条/6000 字符）。通用用法四步：①找一个能在压缩后触发的钩子（Devin `PostCompaction`、Claude Code 压缩 hook 等）②脚本读**会话完整存储**（别读压缩后快照——Devin 的真历史在 `sessions.db.message_nodes`，transcript json 压缩前后会暂缺，改读 db 后消除空窗、判定还能覆盖被压缩的历史）③调 Jev `noul` 逐条评分、和压缩后上下文去重，把缺失细节写回 ④静默容错、不阻塞会话。实测 458 次有效判定：297 次发现摘要没丢东西不用补、72 次撞快照空窗（改 db 后不再发生）、89 次真补回丢失细节（文件路径/报错原文/命令）——注入有上限且必过去重闸，无输出即零噪声。参考实现：https://github.com/sabrina-fan/fast-jev-compaction 的 `src/devin-post-compaction.ts`（Devin 版，~200 行，`tamaratran/fast-jev-compaction` 的修改 fork）；高频后台任务走便宜端点（中转站 `jev-latest`），主链路 MCP 仍走官方 API。
+
 ## Beacon + Hindsight（agent 记忆管线）
 
 两个开源工具拼起来的记忆系统：agent 踩过的坑自动攒成记忆和 skill，下次遇到"这问题是不是修过"先查再动手。
@@ -237,6 +239,12 @@ Vibe Coding 时的"术语翻译器"。用户用口语描述效果（"鼠标放�
 
 基于 NiazMorshed2007/jev-review（MIT）的修改版，两层配套：MCP server 暴露 `jev_review` 打分工具，bundled skill 提供"baseline → 诊断 → 改进 → 复评"循环纪律。我的增量：Jev client 451 错误时 CLI 兜底的严格校验（带契约测试）、skill 新增 noul 不变量裁决工作流（INV/FALS 成对提问防虚高，raw 与去注释双状态交叉验证，配 `noul-check.py` / `strip_comments.py`）。用法见「社区 skill · Jev / TypeSafe 生态」条。
 
+## fast-jev-compaction（压缩恢复，修改 fork）
+
+仓库：https://github.com/sabrina-fan/fast-jev-compaction
+
+基于 tamaratran/fast-jev-compaction（MIT）的修改版。上游核心：压缩不做有损摘要，让 Jev 给每个 tool call/result 打分，删判为过期的、留下的逐字保留。我的增量：`JEV_*`/`TYPESAFE_*` 环境变量层（任意 System One 兼容端点可换）、CLI、`jev-compaction-mcp` stdio MCP server、`devin-post-compaction.ts` 压缩后恢复 hook（重载 transcript → Jev 判定 → 去重 → 逐字补回丢失细节）。用法见「社区 skill · Jev / TypeSafe 生态」条的"压缩恢复 hook"段。
+
 ---
 
 # 五、开发工具
@@ -289,73 +297,59 @@ AI 驱动的语音输入法。按住快捷键说话，自动转写成文字并�
 
 # 六、语音与实时通信模型 / 服务
 
-实时 AI 数字人对话产品的语音三件套（ASR / TTS / 声音克隆）、对话 LLM 和声网 RTC 传输层，都是真实项目里跑通的调用方式和坑。
+岁阅传家（heirloom）真实跑通的语音/RTC 栈：方言路由实时 ASR、TTS、音色克隆、LLM 网关、声网 RTC。供应商总表见 `docs/agents/vendor-map.md`。
 
-## 豆包 Seed-ASR（流式 ASR）
+## 实时 ASR：方言路由三供应商（腾讯 / 豆包 / 讯飞）
 
-边说边出文本的流式语音转写，火山引擎大模型 ASR，按时长计费。
+按用户方言选首发供应商，并发满或失败自动落下一级：
 
-- 端点：`wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async`（必须 `/plan/` 路径）
-- 认证（握手 header）：`X-Api-Key`（ARK key）+ `X-Api-Resource-Id: volc.seedasr.sauc.duration` + `X-Api-Request-Id`（随机 UUID）+ `X-Api-Sequence: "-1"`
-- 协议：自定义二进制帧（gzip 压缩 JSON），事件分 partial（首识别）/ replace（更新）/ final（终态）
+- **粤语** → 腾讯主用 → 豆包 → 讯飞（实测腾讯独优，讯飞会把粤语词改写为普通话）
+- **普通话/四川/东北/台湾/贵阳** → 豆包主用（单价低、实测三家持平）→ 讯飞 → 腾讯
+- **其余方言** → 讯飞转写大模型主用（`autodialect` 202 方言；维/藏需 `autominor` 工单）→ 豆包 → 腾讯
+- **昆明/南宁/黑吉辽/泛吴语** → 腾讯主用 → 讯飞 → 豆包
 
-坑：
+各家要点：
 
-- **只收 MP3**，裸 PCM16 直接被关。服务端用 `@breezystack/lamejs`（原版 lamejs 在 Node 崩）转码；`encodeBuffer` 实际返回 Int8Array，收尾必须 flush 否则丢尾
-- 收完最后一帧上游发结果包并 close(1000) 是正常收尾，不是故障
-- 无文本轮次（纯噪音）必须主动释放连接，否则僵尸连接挂死后语音全哑
-- ZCode 内置浏览器麦克风流全零，测语音用 ego-lite / 真 Chrome
+- **豆包 Seed-ASR**（官方 resource `volc.seedasr.sauc.duration`，Agent Plan 9.9 元版）：`wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async`，握手 header `X-Api-Key`（火山方舟 ARK key）+ `X-Api-Resource-Id` + `X-Api-Request-Id` + `X-Api-Sequence: "-1"`，自定义二进制帧（gzip JSON）。**只收 MP3**（PCM16 直发会被关）；收完最后一帧上游 close(1000) 是正常收尾；实测 100 路真并发全放行，首字 p50≈2.9s
+- **腾讯实时 ASR**：服务端用腾讯云 SecretId/SecretKey 换短时 Ticket，客户端持票直连；"1 秒 ≤3 秒音频"发包限速；账号并发实测上限 47 路，超限报 `4006 并发超限`，未出字时掐断 → 兜底链无缝接管
+- **讯飞转写大模型**：开放平台 APPID + APIKey + APISecret 鉴权；注意账号采购的并发路数（我买的 5 路），满了要排队或落兜底
 
-备选：DashScope `qwen3-asr-flash`、本地 SenseVoice-small 兜底。
+## TTS：腾讯云 TTS（听书/聊天）+ 百炼 CosyVoice（旁白/克隆）
 
-## 百炼 CosyVoice（实时 TTS）
-
-用克隆音色把 LLM 回复合成语音，WebSocket 双工流式：逐句喂文本、音频边合成边回二进制帧。
-
-- 端点：`wss://dashscope.aliyuncs.com/api-ws/v1/inference/`
-- 认证：header `Authorization: Bearer <DASHSCOPE_API_KEY>`
-- 协议三步：`run-task`（声明 `model=cosyvoice-v2`、`voice=<克隆音色ID>`、`format=mp3`、`sample_rate=24000`）→ 收到 `task-started` 后每句发 `continue-task`（`payload.input.text`）→ 最后 `finish-task` 收尾。音频二进制帧在 `task-finished` 后拼接
-
-选它做实时 TTS 的原因：Qwen3-TTS pip 包是假流式（批量模式），CosyVoice 云端 API 和开源代码都是真流式。
-
-坑：账户欠费报 `Arrearage`，前端表现是"无声"，别误判成渲染 bug。
+- **听书、聊天语音** → **腾讯云 TTS**（SecretId/SecretKey 鉴权，官方 Node SDK `tencentcloud-sdk-nodejs`）：异步合成，句级并发 4 路、在途 ≤16 路比较稳（实测 32 路触发 `LimitExceeded` 突发墙）
+- **短剧/老照片旁白、声音复刻** → **阿里百炼 CosyVoice**（`DASHSCOPE_API_KEY`）：**预设音色官方模型 `cosyvoice-v3`、克隆/复刻 `cosyvoice-v3.5`**
 
 ## 声音克隆（百炼 voice-enrollment）
 
-10–20 秒干净人声注册成音色 ID，供 TTS 调用。四步：
+10–20 秒干净人声注册成音色 ID，供 CosyVoice 调用。四步：
 
 1. `GET /api/v1/uploads?action=getPolicy&model=voice-enrollment`（Bearer 认证）申请 OSS 临时凭证
 2. multipart 表单上传音频到 OSS（`file` 字段必须最后），得到 `oss://` 引用地址
-3. `POST /api/v1/services/audio/tts/customization` 注册音色，header 加 `X-DashScope-OssResourceResolve: enable`（oss:// 临时 URL 必须显式开启 resolve），body 给 `action=create_voice` / `target_model=cosyvoice-v2`，返回 voice_id
+3. `POST /api/v1/services/audio/tts/customization`：`model=voice-enrollment`、`action=create_voice`、**`target_model=cosyvoice-v3.5`**，header 加 `X-DashScope-OssResourceResolve: enable`，返回 voice_id
 4. voice_id 存起来供 TTS 用
 
 坑：音色绑定注册账户，换 API key 后旧音色报 engine 418，要用保留的原始录音重新注册——样本文件务必留好。
 
-## 对话 LLM（qwen-plus）
+## 对话 LLM：网关路由，doubao-lite 默认
 
-OpenAI 兼容端点（`<base_url>/chat/completions`，`stream=true`），`Authorization: Bearer`（与 TTS 同一把 DashScope key），模型 `qwen-plus`、temperature 0.6。流式输出按标点拆句、每句立即送 TTS，不等整段说完。
+各家都是 OpenAI 兼容端点 + 官方 key：豆包走火山方舟 `ARK_API_KEY`（默认 doubao-lite 档），qwen 走 `DASHSCOPE_API_KEY`，deepseek 走官方 API key。供应商切换做成可配的，不写死模型名。实测：doubao Agent Plan 100 并发 99 过（上限≈100 路）；qwen-plus 100/100 全过、TTFB p50≈0.9s。
 
-坑：从豆包换过来的——豆包思考模型偶发空回复，且 Node undici abort 打不死卡死的 fetch。看门狗三道：连接竞速 6s + read 空闲 12s + 总预算 20s，用 `Promise.race` 而非依赖 abort。
+坑：非流式长请求 ~150s 无字节会被服务端掐断（`fetch failed`）——长任务必须 `stream:true`。
 
-## 声网 Agora RTC
+## 声网 Agora RTC（线上通话访谈）
 
-数字人与用户间的音视频传输。Web SDK（`agora-rtc-sdk-ng`，H5 页面跑，**不是小程序原生 SDK**）+ 服务端纯 Node 自实现 AccessToken2 协议（版本前缀 007，hmac-sha256 三层签名 + zlib + base64，~90 行，无需装声网后端 SDK）。App Certificate 永不离开服务端。
-
-流程：前端调后端 exchange 拿 `{appId, channelName, uid, token, expiresAt}` 进频道；快过期调 renew-token 续期；录制走独立 24h token。UID = `sha256(sessionId\0userId)` 前四字节取模，频道名 = 前缀 + sha256(sessionId) 前 32 位。
-
-对接经验：
-
-- 数字人不是普通用户：以 custom-track publisher 身份进频道，`createCustomVideoTrack` 推渲染帧，订阅用户音频送 ASR，字幕走信令通道
-- iOS 音频默认可能走听筒，要用 WebAudio 接管路由强制扬声器
-- 免费额度够联调，生产按分钟计费
+H5 通话页用 Web SDK（`agora-rtc-sdk-ng`），服务端纯 Node 自实现 AccessToken2 协议（`apps/api/src/video-call/agora-token.ts`，版本前缀 007，hmac-sha256 + zlib + base64，~90 行，无需声网后端 SDK）。App Certificate 永不离开服务端；云录制走独立 token + webhook。免费额度够联调，生产按分钟计费。
 
 ---
 
-**环境变量一览**（key 值不放公开文档，在自己项目的 `.env` 里）：
+**官方凭证一览**（去各家控制台开通后拿）：
 
-| 用途 | 变量 | 说明 |
-|------|------|------|
-| LLM | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI 兼容端点，模型 `qwen-plus` |
-| ASR | `DOUBAO_ASR_ENDPOINT` / `DOUBAO_ASR_API_KEY` / `DOUBAO_ASR_RESOURCE_ID` | 火山方舟 ARK key，resource `volc.seedasr.sauc.duration` |
-| TTS + 克隆 | `DASHSCOPE_API_KEY` / `COSYVOICE_WS_URL` / `COSYVOICE_MODEL` / `COSYVOICE_VOICE_ID` | 阿里百炼 key，模型 `cosyvoice-v2`，voice_id 是克隆出来的 |
-| 声网 | `SHENGWANG_APP_ID` / `SHENGWANG_APP_CERTIFICATE` | 声网控制台拿，32 位十六进制 |
+| 服务 | 官方要什么 | 说明 |
+|------|-----------|------|
+| 豆包 ASR | 火山方舟 ARK API Key + resource `volc.seedasr.sauc.duration` | 火山引擎控制台开通 Seed-ASR 计费包 |
+| 讯飞 ASR | APPID + APIKey + APISecret | 讯飞开放平台「实时语音转写大模型」 |
+| 腾讯 ASR / TTS | SecretId + SecretKey | 腾讯云控制台，同一对凭证 |
+| CosyVoice / qwen | `DASHSCOPE_API_KEY` | 阿里百炼控制台 |
+| 豆包 LLM | `ARK_API_KEY` | 火山方舟，OpenAI 兼容端点 |
+| deepseek | 官方 API Key | deepseek 开放平台，OpenAI 兼容端点 |
+| 声网 | App ID + App Certificate | 声网控制台，32 位十六进制 |
